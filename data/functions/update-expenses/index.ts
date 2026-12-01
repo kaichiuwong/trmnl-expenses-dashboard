@@ -28,7 +28,8 @@ const USER_ID = "d35f81df-e4f8-478c-a5c7-72e2db962639";
  */
 const CATEGORY_BUDGETS: Record<string, number> = {
   "EAT OUT": 1500,
-  "TRAFFIC": 800,
+  "TRANSPORTATION": 50,
+  "DRIVING": 750,
   "GROCERY": 800,
   "SHOPPING": 300,
   "LIQUOR": 200,
