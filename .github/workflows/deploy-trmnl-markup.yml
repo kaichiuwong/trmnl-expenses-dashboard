@@ -1,0 +1,98 @@
+name: Deploy TRMNL full-screen markup
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/template/full.xml'
+      - '.github/workflows/deploy-trmnl-markup.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trmnl-markup-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify and update only the full-screen markup
+        env:
+          TRMNL_API_KEY: ${{ secrets.TRMNL_API_KEY }}
+          TRMNL_PLUGIN_SETTING_ID: ${{ secrets.TRMNL_PLUGIN_SETTING_ID }}
+          BEFORE_SHA: ${{ github.event.before }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+          import urllib.request
+          import urllib.error
+
+          key = os.environ.get("TRMNL_API_KEY", "")
+          plugin = os.environ.get("TRMNL_PLUGIN_SETTING_ID", "")
+          if not key or not re.fullmatch(r"(?:[0-9]+|[0-9a-fA-F-]{36})", plugin):
+              sys.exit("Configure a scoped TRMNL_API_KEY and the correct TRMNL_PLUGIN_SETTING_ID repository secret.")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect())
+          url = f"https://trmnl.com/api/plugin_settings/{plugin}/markup/markup_full"
+          headers = {"Authorization": f"Bearer {key}", "User-Agent": "GitHub-TRMNL-Markup-Deploy/1.0", "Accept": "application/json"}
+
+          def call(method, data=None):
+              request = urllib.request.Request(url, method=method, headers=headers,
+                  data=json.dumps(data).encode("utf-8") if data is not None else None)
+              if data is not None:
+                  request.add_header("Content-Type", "application/json")
+              try:
+                  with opener.open(request, timeout=30) as response:
+                      return json.load(response)["data"]
+              except urllib.error.HTTPError as exc:
+                  sys.exit(f"TRMNL API returned HTTP {exc.code}. Verify the plugin ID and API key scopes.")
+              except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
+                  sys.exit("Could not verify the TRMNL API response; no automatic retry.")
+
+          def normal(text):
+              return text.replace("\r\n", "\n").rstrip("\n") if isinstance(text, str) else text
+
+          path = "app/template/full.xml"
+          desired = pathlib.Path(path).read_text(encoding="utf-8")
+          current = call("GET").get("markup")
+          if normal(current) == normal(desired):
+              print("Verified: TRMNL full-screen markup already matches GitHub.")
+              sys.exit(0)
+
+          # Never overwrite changes made in the dashboard independently of GitHub.
+          # A new workflow or manual verification is read-only when the baseline differs.
+          before = os.environ.get("BEFORE_SHA", "")
+          if os.environ.get("GITHUB_EVENT_NAME") != "push" or not re.fullmatch(r"[0-9a-f]{40}", before):
+              sys.exit("TRMNL and GitHub differ. Review and reconcile the current markup before enabling writes.")
+          prior = subprocess.run(["git", "show", f"{before}:{path}"], capture_output=True, text=True)
+          if prior.returncode or normal(prior.stdout) != normal(current):
+              sys.exit("TRMNL markup diverged from the previous GitHub version. No changes were applied.")
+          if normal(prior.stdout) == normal(desired):
+              sys.exit("The workflow changed but the source did not; refused to overwrite remote markup.")
+
+          result = call("PUT", {"content": desired})
+          if result.get("success") is not True or result.get("size") != "markup_full":
+              sys.exit("TRMNL did not confirm the write.")
+          if normal(call("GET").get("markup")) != normal(desired):
+              sys.exit("Markup write completed but read-back verification differed.")
+          print("Verified: TRMNL full-screen markup has been updated.")
+          PY
